@@ -24,7 +24,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from backtest import INK, MUTED, OUT, OUTCOMES, SERIES, TEST, TRAIN, load, tufte
+from backtest import INK, MUTED, OUT, OUTCOMES, SERIES, TEST, TRAIN, load, range_frame, tufte
 
 warnings.filterwarnings("ignore")
 RUNS = 1000
@@ -140,6 +140,8 @@ def plot(table: pd.DataFrame) -> None:
     ax.spines["left"].set_visible(False)
     ax.tick_params(axis="y", length=0)
     ax.set_xlim(0.75, 1.2)
+    alive = t[t["ruin"] < 0.5]
+    range_frame(ax, [alive["q05"].min(), alive["q95"].max()], [0, len(t) - 1])
     ax.set_xlabel("Final bankroll: median and 5th to 95th percentile of 1,000 runs",
                   color=INK, fontsize=9)
     fig.text(0.015, 0.95, "Kelly variants survive, max Sharpe goes bankrupt",

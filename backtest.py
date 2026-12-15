@@ -32,6 +32,11 @@ TEST = ["2223", "2324", "2425"]
 OUTCOMES = ["H", "D", "A"]
 
 INK, MUTED = "#333333", "#8a8a8a"
+plt.rcParams.update({
+    "font.family": "serif",
+    "font.serif": ["Palatino", "Charter", "Georgia", "DejaVu Serif"],
+    "mathtext.fontset": "stix",
+})
 SERIES = ["#257de0", "#f47230", "#00b894"]  # validated categorical slots 1-3
 
 
@@ -108,6 +113,12 @@ def tufte(ax) -> None:
     ax.tick_params(colors=MUTED, labelcolor=INK, width=0.6, labelsize=9)
 
 
+def range_frame(ax, x, y) -> None:
+    """Tufte range frame: each axis line spans only the data."""
+    ax.spines["bottom"].set_bounds(np.min(x), np.max(x))
+    ax.spines["left"].set_bounds(np.min(y), np.max(y))
+
+
 def titles(fig, title: str, subtitle: str) -> None:
     fig.text(0.015, 0.95, title, fontsize=11, color=INK)
     fig.text(0.015, 0.905, subtitle, fontsize=8.5, color=MUTED)
@@ -118,10 +129,29 @@ def pct(v, _=None, signed=True) -> str:
     return "0%" if round(v, 1) == 0 else (f"{v:+.0f}%" if signed else f"{v:.0f}%")
 
 
-def plot_paths(runs: dict[str, dict]) -> None:
+def plot_paths(runs: dict[str, dict], seasons: np.ndarray) -> None:
     fig, ax = plt.subplots(figsize=(8, 4.2), dpi=150)
     tufte(ax)
     ax.axhline(1.0, color=MUTED, lw=0.6, ls=(0, (2, 3)))
+    # season dividers, labelled along the top
+    starts = np.r_[0, np.flatnonzero(seasons[1:] != seasons[:-1]) + 1]
+    top = max(r["path"].max() for r in runs.values())
+    for k, i in enumerate(starts):
+        if i > 0:
+            ax.axvline(i, color=MUTED, lw=0.4, alpha=0.6)
+        s = seasons[i]
+        ax.text(i + 12, top * 1.005, f"20{s[:2]}/{s[2:]}", fontsize=8, color=MUTED,
+                va="bottom")
+    # mark full Kelly's worst drawdown
+    full = next(iter(runs.values()))["path"]
+    peak_run = np.maximum.accumulate(full)
+    trough = int(np.argmin(full / peak_run))
+    peak = peak_run[trough]
+    ax.vlines(trough + 8, full[trough], peak, color=INK, lw=0.6)
+    ax.hlines([full[trough], peak], trough + 4, trough + 12, color=INK, lw=0.6)
+    ax.text(trough + 18, (peak + full[trough]) / 2,
+            f"worst drawdown\n{1 - full[trough] / peak:.0%}", fontsize=8, color=INK,
+            va="center")
     for (label, r), color in zip(runs.items(), SERIES):
         ax.plot(r["path"], color=color, lw=1.6)
         ax.annotate(f"{label}  {r['final']:.3f}", xy=(len(r["path"]) - 1, r["path"][-1]),
@@ -130,6 +160,8 @@ def plot_paths(runs: dict[str, dict]) -> None:
     n = len(next(iter(runs.values()))["path"])
     ax.set_xlim(0, n * 1.22)
     ax.xaxis.set_major_locator(plt.MultipleLocator(200))
+    lows = min(r["path"].min() for r in runs.values())
+    range_frame(ax, [0, n - 1], [lows, top])
     ax.set_xlabel("Match number", color=INK, fontsize=9)
     ax.set_ylabel("Bankroll (start = 1)", color=INK, fontsize=9)
     titles(fig, "Risk-constrained Kelly gives up some growth for a much smaller drawdown",
@@ -154,6 +186,9 @@ def plot_frontier(frac: list[tuple], rck: list[tuple]) -> None:
         ax.annotate(label, xy=(x[-1], y[-1]), xytext=(8, -2),
                     textcoords="offset points", va="center", fontsize=9, color=INK)
     ax.set_xlim(left=0, right=max(d for _, d, _ in frac) * 100 * 1.3)
+    allx = [d * 100 for _, d, _ in frac + rck]
+    ally = [g * 1000 for _, _, g in frac + rck]
+    range_frame(ax, allx, [0, max(ally)])
     ax.set_ylim(bottom=0)
     ax.xaxis.set_major_locator(plt.MultipleLocator(2))
     ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: pct(v, signed=False)))
@@ -230,7 +265,7 @@ def main() -> None:
     print(f"  Robust Kelly eps=0.02: {r['bets']} bets")
     plot_frontier(frac, rck)
 
-    plot_paths({
+    plot_paths(seasons=test["season"], runs={
         "Full Kelly": simulate(test, fractional(1.0)),
         "Half Kelly": simulate(test, fractional(0.5)),
         "Risk-constrained": simulate(test, lambda p, o: risk_kelly(p, o, 0.7, 0.1)),
