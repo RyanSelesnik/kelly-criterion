@@ -46,6 +46,28 @@ Risk-constrained Kelly controls drawdown exactly as designed, but on this data i
 | Risk-constrained Kelly (α = 0.7, β = 0.1) | 1.022 | 3.7% |
 | Robust Kelly (±2 pp box) | no bets | — |
 
+### Benchmark of betting strategies
+
+`benchmark.py` repeats the protocol of [Uhrín, Šourek, Hubáček and Železný (2021)](https://arxiv.org/abs/2107.08827), an experimental review of betting strategies:
+
+- each matchday is one portfolio, sizing every match played that day jointly over all 3^k joint outcomes,
+- six strategies from their Table 1: Kelly, fractional Kelly, max Sharpe, fractional max Sharpe, drawdown-constrained Kelly (Boyd), and distributionally robust Kelly,
+- each strategy's setting is tuned on 2019/20 to 2021/22, maximising median wealth while keeping the 5th percentile above 0.9, as in the paper,
+- 1,000 out-of-sample runs on 2022/23 to 2024/25, each dropping a random 10% of matchdays and shuffling the order.
+
+![Benchmark of six betting strategies](outputs/benchmark_strategies.png)
+
+| Out of sample (100 matchdays) | Setting | Median bankroll | 5th to 95th percentile | Ruin |
+|---|---|---|---|---|
+| Kelly | — | 1.079 | 0.961 to 1.128 | 0% |
+| Robust Kelly | η = 0.01 | 1.069 | 0.966 to 1.098 | 0% |
+| Fractional Kelly | 0.5× | 1.043 | 0.982 to 1.066 | 0% |
+| Drawdown Kelly (Boyd) | α = 0.5 | 1.039 | 0.984 to 1.060 | 0% |
+| Fractional max Sharpe | 0.02× | 0.992 | 0.781 to 1.207 | 0% |
+| Max Sharpe | — | 0 | 0 | 100% |
+
+The ranking matches the paper. Max Sharpe puts the whole bankroll on each portfolio and goes bankrupt, while every Kelly variant survives. Fractional and drawdown-constrained Kelly give the narrowest spread. The resampling only reshuffles the same 100 matchdays, so it shows how sizing shapes the outcome, not whether the edge is real: the closing line value above says it probably is not.
+
 ### What did not work
 
 An earlier version bet at the best price across all bookmakers. Those best prices often add up to an arbitrage (in 27 to 47% of matches), so the optimiser bet every outcome and reported a risk-free profit that no one could actually collect at size. Restricting bets to one real bookmaker removed it.
@@ -58,6 +80,7 @@ An earlier version bet at the best price across all bookmakers. Those best price
 uv sync
 uv run python main.py       # simulated bets
 uv run python backtest.py   # real Premier League odds, about a minute
+uv run python benchmark.py  # strategy benchmark, a few minutes
 ```
 
 Figures are in `outputs/`. Odds data © football-data.co.uk, in `data/raw/`.
