@@ -13,3 +13,4 @@ wheels/
 .DS_Store
 .claude/
 .ruff_cache/
+outputs/model_predictions.csv

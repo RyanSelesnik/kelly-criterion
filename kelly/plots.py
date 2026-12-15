@@ -104,27 +104,40 @@ def pct(v, _=None, signed=True) -> str:
     return "0%" if round(v, 1) == 0 else (f"{v:+.0f}%" if signed else f"{v:.0f}%")
 
 
-def plot_paths(runs: dict[str, dict]) -> None:
+def _spread(ys: list[float], gap: float) -> list[float]:
+    """Nudge label positions apart so none are closer than gap."""
+    order = np.argsort(ys)
+    out = np.array(ys, dtype=float)
+    for a, b in zip(order[:-1], order[1:]):
+        out[b] = max(out[b], out[a] + gap)
+    return list(out)
+
+
+def plot_paths(runs: dict[str, dict], name: str = "bankroll_out_of_sample.png",
+               title: str = "Risk-constrained Kelly gives up some growth for a much smaller drawdown",
+               subtitle: str = "Out of sample, Premier League 2022/23 to 2024/25, bets at Bet365 odds") -> None:
     fig, ax = plt.subplots(figsize=(8, 4.2), dpi=150)
     tufte(ax)
     ax.axhline(1.0, color=MUTED, lw=0.6, ls=(0, (2, 3)))
     top = max(r["path"].max() for r in runs.values())
-    for (label, r), color in zip(runs.items(), SERIES):
+    ys = _spread([r["path"][-1] for r in runs.values()],
+                 0.06 * (top - min(r["path"].min() for r in runs.values())))
+    for (label, r), color, y in zip(runs.items(), SERIES, ys):
         ax.plot(r["path"], color=color, lw=1.3)
-        ax.annotate(f"{label}  {r['final']:.3f}", xy=(len(r["path"]) - 1, r["path"][-1]),
+        ax.annotate(f"{label}  {r['final']:.3f}", xy=(len(r["path"]) - 1, y),
                     xytext=(6, 0), textcoords="offset points", va="center",
                     fontsize=9, color=INK)
     n = len(next(iter(runs.values()))["path"])
     ax.set_xlim(0, n * 1.22)
-    ax.xaxis.set_major_locator(plt.MultipleLocator(500))
-    ax.yaxis.set_major_locator(plt.MultipleLocator(0.1))
+    ax.xaxis.set_major_locator(plt.MaxNLocator(4))
+    ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    ax.yaxis.set_major_locator(plt.MaxNLocator(4))
     lows = min(r["path"].min() for r in runs.values())
     range_frame(ax, [0, n - 1], [lows, top])
     ax.set_xlabel("Match number", color=INK, fontsize=9)
     ax.set_ylabel("Bankroll (start = 1)", color=INK, fontsize=9)
-    titles(fig, "Risk-constrained Kelly gives up some growth for a much smaller drawdown",
-           "Out of sample, Premier League 2022/23 to 2024/25, bets at Bet365 odds")
-    fig.savefig(OUT / "bankroll_out_of_sample.png", facecolor="white")
+    titles(fig, title, subtitle)
+    fig.savefig(OUT / name, facecolor="white")
     plt.close(fig)
 
 
@@ -155,16 +168,21 @@ def plot_frontier(frac: list[tuple], rck: list[tuple]) -> None:
     plt.close(fig)
 
 
-def plot_edge(stats: pd.DataFrame) -> None:
+def plot_edge(stats: pd.DataFrame, name: str = "edge_in_vs_out_of_sample.png",
+              title: str = "The edge seen in sample does not hold out of sample",
+              subtitle: str = "Every positive-value bet at Bet365, flat stakes") -> None:
     y = np.arange(len(stats))[::-1]
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(8, 3.3), dpi=150, sharey=True,
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(8, 2.3 + 0.5 * len(stats)), dpi=150, sharey=True,
                                  gridspec_kw={"wspace": 0.12})
-    panels = [(a1, "clv", None, None, "Closing line value", SERIES[0]),
+    clv_label = "Closing line value (95% interval)" if "clv_lo" in stats else "Closing line value"
+    panels = [(a1, "clv", None, None, clv_label, SERIES[0]),
               (a2, "roi", "roi_lo", "roi_hi", "Return on stake (95% bootstrap interval)",
                SERIES[1])]
     for ax, col, lo, hi, xlabel, color in panels:
         tufte(ax)
         ax.axvline(0, color=MUTED, lw=0.6)
+        if lo is None and "clv_lo" in stats:
+            lo, hi = "clv_lo", "clv_hi"
         if lo:
             ax.hlines(y, stats[lo] * 100, stats[hi] * 100, color=MUTED, lw=1)
         else:
@@ -177,14 +195,12 @@ def plot_edge(stats: pd.DataFrame) -> None:
         ax.set_xlabel(xlabel, color=INK, fontsize=9)
     a1.set_yticks(y)
     a1.set_yticklabels(stats["label"])
-    a1.set_xlim(-2, 5)
-    a1.set_ylim(-0.7, 1.7)
-    fig.text(0.015, 0.95, "The edge seen in sample does not hold out of sample",
-             fontsize=11, color=INK)
-    fig.text(0.015, 0.895, "Every positive-value bet at Bet365, flat stakes",
-             fontsize=8.5, color=MUTED)
+    a1.set_xlim(min(-2, stats["clv"].min() * 100 - 1), max(5, stats["clv"].max() * 100 + 1))
+    a1.set_ylim(-0.7, len(stats) - 0.3)
+    fig.text(0.015, 0.95, title, fontsize=11, color=INK)
+    fig.text(0.015, 0.895, subtitle, fontsize=8.5, color=MUTED)
     fig.subplots_adjust(left=0.23, right=0.97, top=0.8, bottom=0.2, wspace=0.12)
-    fig.savefig(OUT / "edge_in_vs_out_of_sample.png", facecolor="white")
+    fig.savefig(OUT / name, facecolor="white")
     plt.close(fig)
 
 
@@ -217,4 +233,27 @@ def plot_benchmark(table: pd.DataFrame) -> None:
              "Bet365 odds, settings tuned in sample", fontsize=8.5, color=MUTED)
     fig.tight_layout(rect=(0, 0, 1, 0.88))
     fig.savefig(OUT / "benchmark_strategies.png", facecolor="white")
+    plt.close(fig)
+
+
+def plot_calibration(curves: dict[str, tuple[np.ndarray, np.ndarray]]) -> None:
+    """Reliability diagram: predicted probability against observed frequency."""
+    fig, ax = plt.subplots(figsize=(5.2, 4.6), dpi=150)
+    tufte(ax)
+    ax.plot([0, 0.8], [0, 0.8], color=MUTED, lw=0.6, ls=(0, (2, 3)))
+    for (label, (x, y)), color, dy in zip(curves.items(), SERIES, (6, -8)):
+        ax.plot(x, y, color=color, lw=1.3, marker="o", ms=4,
+                markeredgecolor="white", markeredgewidth=1)
+        ax.annotate(label, xy=(x[-1], y[-1]), xytext=(6, dy), textcoords="offset points",
+                    va="center", fontsize=9, color=INK)
+    ax.set_xlim(0, 0.9)
+    ax.set_ylim(0, 0.85)
+    ax.xaxis.set_major_locator(plt.MultipleLocator(0.2))
+    ax.yaxis.set_major_locator(plt.MultipleLocator(0.2))
+    range_frame(ax, [0, 0.8], [0, 0.8])
+    ax.set_xlabel("Predicted probability", color=INK, fontsize=9)
+    ax.set_ylabel("Observed frequency", color=INK, fontsize=9)
+    titles(fig, "The goals model is as well calibrated as the market, yet adds nothing",
+           "Out of sample, all outcomes, binned by predicted probability")
+    fig.savefig(OUT / "calibration.png", facecolor="white")
     plt.close(fig)

@@ -20,14 +20,31 @@ TEST = ["2223", "2324", "2425"]   # out of sample, never tuned on
 OUTCOMES = ["H", "D", "A"]
 
 
-def load(seasons: list[str]) -> pd.DataFrame:
-    """Matches from the given seasons with complete odds, in kick-off order."""
-    frames = [pd.read_csv(RAW / f"E0_{s}.csv", encoding="latin-1").assign(Season=s)
-              for s in seasons]
+# football-data.co.uk league codes: England, Scotland, Germany, Italy, Spain,
+# France, Netherlands, Belgium, Portugal, Turkey, Greece
+LEAGUES = ["E0", "E1", "E2", "E3", "EC", "SC0", "SC1", "SC2", "SC3", "D1", "D2",
+           "I1", "I2", "SP1", "SP2", "F1", "F2", "N1", "B1", "P1", "T1", "G1"]
+
+
+def load(seasons: list[str], leagues: list[str] = ("E0",)) -> pd.DataFrame:
+    """Matches with complete odds, in kick-off order.
+
+    Files are data/raw/<league>_<season>.csv; missing files are skipped.
+    """
+    frames = []
+    for lg in leagues:
+        for s in seasons:
+            f = RAW / f"{lg}_{s}.csv"
+            if f.exists() and f.stat().st_size:
+                frames.append(pd.read_csv(f, encoding="latin-1", on_bad_lines="skip")
+                              .assign(Season=s, League=lg))
     df = pd.concat(frames, ignore_index=True)
-    df["Date"] = pd.to_datetime(df["Date"], dayfirst=True)
-    cols = [f"{b}{o}" for b in ("PS", "PSC", "B365") for o in OUTCOMES] + ["FTR"]
-    return df.dropna(subset=cols).sort_values(["Date", "Time"]).reset_index(drop=True)
+    df["Date"] = pd.to_datetime(df["Date"], dayfirst=True, format="mixed")
+    cols = [f"{b}{o}" for b in ("PS", "PSC", "B365") for o in OUTCOMES]
+    cols += ["FTR", "FTHG", "FTAG", "HomeTeam", "AwayTeam"]
+    df = df.dropna(subset=[c for c in cols if c in df])
+    df["Time"] = df["Time"].fillna("00:00")
+    return df.sort_values(["Date", "Time", "League"], kind="stable").reset_index(drop=True)
 
 
 def fair_probs(df: pd.DataFrame, prefix: str) -> np.ndarray:
@@ -44,6 +61,7 @@ def matches(df: pd.DataFrame) -> dict[str, np.ndarray]:
         "odds": np.column_stack([df[f"B365{o}"] for o in OUTCOMES]),
         "result": df["FTR"].map({"H": 0, "D": 1, "A": 2}).to_numpy(),
         "date": df["Date"].to_numpy(),
+        "league": df["League"].to_numpy(),
     }
 
 

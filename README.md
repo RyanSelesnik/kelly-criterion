@@ -6,9 +6,10 @@ How much should you bet when you think you have an edge? This project sizes bets
 
 ## Key findings
 
-1. **No reliable edge out of sample.** Bets that beat the closing price in 2019 to 2022 stopped doing so in 2022 to 2025.
-2. **Sizing still matters.** Risk-constrained Kelly cut the worst drawdown from 13% to 4%, at the cost of some growth.
-3. **Max Sharpe goes bankrupt.** Every Kelly variant survived the same bets, as in Uhrín et al. (2021).
+1. **Premier League: no reliable edge.** Bets that beat the closing price in 2019 to 2022 stopped doing so in 2022 to 2025.
+2. **Across 22 leagues, a small edge survives out of sample.** Bets where Bet365 offers 5% more than Pinnacle's fair price beat Pinnacle's closing price by 2.1% on average (95% interval 0.7% to 3.5%), over 592 out-of-sample bets. It comes from lower divisions, where Bet365 is slower to move. Returns are still too noisy to prove a profit.
+3. **Our own goals model adds nothing.** It is as well calibrated as the market but less sharp, and neither pooling nor the decorrelation loss of Hubáček et al. turns it into an edge.
+4. **Sizing matters.** Risk-constrained Kelly cut the worst drawdown from 13% to 4% in the Premier League, and max Sharpe went bankrupt in every run.
 
 ## The problem
 
@@ -82,11 +83,42 @@ Risk-constrained Kelly holds drawdown down exactly as designed, but on this data
 
 The resampling reuses the same 100 matchdays. It shows how sizing shapes the outcome, not whether the edge is real.
 
+## Scaling up: 22 leagues
+
+[`kelly/leagues.py`](kelly/leagues.py) applies the same rule to 22 European leagues (England, Scotland, Germany, Italy, Spain, France, the Netherlands, Belgium, Portugal, Turkey, and Greece), about 53,000 matches. The expected-value threshold is chosen in sample, as the one with the best closing line value among thresholds with at least 300 bets.
+
+![Closing line value and return across 22 leagues](outputs/edge_all_leagues.png)
+
+| Bets with expected value above | In sample: bets, closing line value | Out of sample: bets, closing line value (95% interval) |
+|---|---|---|
+| 0% | 4,346, +1.0% | 3,429, +0.5% (+0.1% to +0.9%) |
+| 2% | 2,061, +2.6% | 1,566, +1.2% (+0.5% to +1.9%) |
+| 5% (chosen) | 724, +4.9% | 592, +2.1% (+0.7% to +3.5%) |
+| 10% | 174, +8.4% | 170, +3.7% (+0.4% to +6.9%) |
+
+The edge shrinks out of sample but stays above zero, and it grows with the threshold, as a real edge should. The Premier League is one of the few leagues where it is negative. Flat-stake returns (+5.7%, interval −15% to +29%) are still too noisy to confirm it, and sized with quarter Kelly the bankroll ends flat (1.007) after an 18% drawdown.
+
+![Out-of-sample bankroll across 22 leagues](outputs/bankroll_all_leagues.png)
+
+### Our own probabilities
+
+[`kelly/model.py`](kelly/model.py) fits a goals model per league, walking forward week by week: home and away goals are Poisson, with attack and defence strengths per team, as in the core of Dixon and Coles (1997), with older matches down-weighted (one-year half-life).
+
+![Calibration of the market and the goals model](outputs/calibration.png)
+
+The model is well calibrated, but its out-of-sample log loss (1.014) is worse than the market's (0.996). Pooling the two puts a slightly negative weight on the model, and the pooled probabilities lose to the closing price. Following [Hubáček, Šourek and Železný (2020)](https://arxiv.org/abs/2010.12508), the model was also recalibrated with their decorrelation loss, which penalises agreeing with the market:
+
+```math
+\frac{1}{N} \sum_{j=1}^{N} \sum_{k} \left(t_{jk} - r_{jk}\right)^2 - \gamma \left(t_{jk} - m_{jk}\right)^2 .
+```
+
+Raising $\gamma$ from 0 to 0.8 lowered the correlation with the market and improved closing line value slightly (−6.4% to −5.8%), but every setting still lost to the close. Their model used detailed player statistics; goals alone do not carry information the market lacks.
+
 ## What did not work
 
 An earlier version bet at the best price across all bookmakers. Those prices often add up to an arbitrage (in 27 to 47% of matches), so the optimiser bet every outcome and reported a profit that no one could collect at size. Betting at one real bookmaker removed it.
 
-**Limits:** three test seasons is a small sample, Bet365 restricts winning accounts, and the backtest settles same-day matches one after another (the benchmark sizes them jointly).
+**Limits:** Bet365 prices are a single snapshot (football-data.co.uk collects them a day or two before kick-off), three test seasons is a small sample, Bet365 restricts winning accounts, and the backtest settles same-day matches one after another (the benchmark sizes them jointly).
 
 ## Run
 
@@ -94,6 +126,7 @@ An earlier version bet at the best price across all bookmakers. Those prices oft
 uv sync
 uv run python -m kelly.backtest    # edge analysis and sizing, about a minute
 uv run python -m kelly.benchmark   # six-strategy benchmark, a few minutes
+uv run python -m kelly.leagues     # 22 leagues and the goals model, about a minute
 ```
 
 | Path | Contents |
@@ -102,7 +135,8 @@ uv run python -m kelly.benchmark   # six-strategy benchmark, a few minutes
 | `kelly/sizing.py` | Kelly, risk-constrained, robust, max Sharpe, and fractional sizing |
 | `kelly/evaluate.py` | Closing line value, bootstrap intervals, bankroll simulation, resampling |
 | `kelly/plots.py` | The figures |
-| `kelly/backtest.py`, `kelly/benchmark.py` | The two experiments |
+| `kelly/model.py` | Walk-forward Poisson goals model, pooling, and the decorrelation loss |
+| `kelly/backtest.py`, `kelly/benchmark.py`, `kelly/leagues.py` | The three experiments |
 | `notebooks/` | The first Bernoulli simulation and notes |
 | `data/raw/` | Odds data © football-data.co.uk |
 
@@ -110,4 +144,7 @@ uv run python -m kelly.benchmark   # six-strategy benchmark, a few minutes
 
 - E. Busseti, E. K. Ryu, S. Boyd. [Risk-Constrained Kelly Gambling](https://web.stanford.edu/~boyd/papers/kelly.html). *Journal of Investing*, 2016. [Code](https://github.com/cvxgrp/kelly_code).
 - Q. Sun, S. Boyd. [Distributional Robust Kelly Gambling](https://arxiv.org/abs/1812.10371). arXiv, 2018.
+- M. Dixon, S. Coles. Modelling association football scores and inefficiencies in the football betting market. *Journal of the Royal Statistical Society C*, 1997.
+- O. Hubáček, G. Šourek, F. Železný. [Beating the market with a bad predictive model](https://arxiv.org/abs/2010.12508). arXiv, 2020.
+- C. Walsh, A. Joshi. [Machine learning for sports betting: should model selection be based on accuracy or calibration?](https://arxiv.org/abs/2303.06021) *Machine Learning with Applications*, 2024.
 - M. Uhrín, G. Šourek, O. Hubáček, F. Železný. [Optimal sports betting strategies in practice: an experimental review](https://arxiv.org/abs/2107.08827). *IMA Journal of Management Mathematics*, 2021.
