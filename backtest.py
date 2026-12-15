@@ -1,20 +1,29 @@
 """Backtest Kelly bet sizing on real Premier League odds (football-data.co.uk).
 
-Fair probabilities come from Pinnacle's pre-match odds with the margin removed.
-A bet is placed at the best available pre-match price (MaxH/MaxD/MaxA, same
-snapshot as the Pinnacle odds) when its expected value exceeds a threshold.
-Stake is a fraction of the Kelly bet. No closing odds are used, so there is no
-look-ahead.
+Strategy
+- Fair probabilities: Pinnacle's pre-match odds with the margin removed.
+- Bet at Bet365's pre-match odds (same snapshot) on any outcome whose expected
+  value is positive. One bookmaker, so every price could really be taken.
+- Size the bets on home, draw, and away jointly (plus cash) with:
+  fractional Kelly, risk-constrained Kelly (Busseti, Ryu, Boyd 2016), and
+  distributionally robust Kelly (Sun and Boyd). See kelly_boyd.py.
 
-The edge threshold is chosen on 2019/20 to 2021/22 and then tested on
-2022/23 to 2024/25.
+Evaluation
+- In sample 2019/20 to 2021/22, out of sample 2022/23 to 2024/25. Nothing is
+  tuned on the out-of-sample seasons.
+- Pinnacle's closing odds are used only to score bets (closing line value).
 """
 
+import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+
+from kelly_boyd import kelly, risk_kelly, robust_kelly
+
+warnings.filterwarnings("ignore", message=".*DPP.*")
 
 RAW = Path(__file__).parent / "data" / "raw"
 OUT = Path(__file__).parent / "outputs"
@@ -22,164 +31,210 @@ TRAIN = ["1920", "2021", "2122"]
 TEST = ["2223", "2324", "2425"]
 OUTCOMES = ["H", "D", "A"]
 
-
-def load(seasons: list[str]) -> pd.DataFrame:
-    frames = []
-    for s in seasons:
-        df = pd.read_csv(RAW / f"E0_{s}.csv", encoding="latin-1").copy()
-        df = df.assign(Season=s)
-        frames.append(df)
-    df = pd.concat(frames, ignore_index=True)
-    df["Date"] = pd.to_datetime(df["Date"], dayfirst=True)
-    cols = [f"PS{o}" for o in OUTCOMES] + [f"Max{o}" for o in OUTCOMES]
-    df = df.dropna(subset=cols + ["FTR"]).sort_values(["Date", "Time"])
-    return df.reset_index(drop=True)
-
-
-def candidate_bets(df: pd.DataFrame) -> pd.DataFrame:
-    """One candidate per match: the outcome with the highest expected value."""
-    inv = np.column_stack([1 / df[f"PS{o}"] for o in OUTCOMES])
-    fair = inv / inv.sum(axis=1, keepdims=True)  # remove Pinnacle's margin
-    best = np.column_stack([df[f"Max{o}"] for o in OUTCOMES])
-    ev = fair * best - 1
-    k = ev.argmax(axis=1)
-    rows = np.arange(len(df))
-    return pd.DataFrame({
-        "Date": df["Date"],
-        "Season": df["Season"],
-        "p": fair[rows, k],
-        "odds": best[rows, k],
-        "ev": ev[rows, k],
-        "won": df["FTR"].to_numpy() == np.array(OUTCOMES)[k],
-    })
-
-
-def simulate(bets: pd.DataFrame, threshold: float, kelly_frac: float,
-             cap: float = 0.05) -> dict:
-    """Bet sequentially; stake = kelly_frac * Kelly fraction, capped."""
-    sel = bets[bets["ev"] > threshold]
-    wealth, path, staked, profit = 1.0, [1.0], 0.0, 0.0
-    for p, o, won in zip(sel["p"], sel["odds"], sel["won"]):
-        f_star = (p * o - 1) / (o - 1)  # full Kelly fraction
-        stake = min(kelly_frac * f_star, cap) * wealth
-        gain = stake * (o - 1) if won else -stake
-        wealth += gain
-        staked += stake
-        profit += gain
-        path.append(wealth)
-    path = np.array(path)
-    drawdown = 1 - (path / np.maximum.accumulate(path)).min()
-    return {
-        "bets": len(sel),
-        "final": wealth,
-        "roi": profit / staked if staked else 0.0,
-        "max_drawdown": drawdown,
-        "path": path,
-    }
-
-
-INK = "#333333"
-MUTED = "#8a8a8a"
+INK, MUTED = "#333333", "#8a8a8a"
 SERIES = ["#257de0", "#f47230", "#00b894"]  # validated categorical slots 1-3
 
 
+def load(seasons: list[str]) -> pd.DataFrame:
+    frames = [pd.read_csv(RAW / f"E0_{s}.csv", encoding="latin-1").assign(Season=s)
+              for s in seasons]
+    df = pd.concat(frames, ignore_index=True)
+    df["Date"] = pd.to_datetime(df["Date"], dayfirst=True)
+    cols = [f"{b}{o}" for b in ("PS", "PSC", "B365") for o in OUTCOMES] + ["FTR"]
+    return df.dropna(subset=cols).sort_values(["Date", "Time"]).reset_index(drop=True)
+
+
+def arrays(df: pd.DataFrame) -> dict:
+    def fair(prefix: str) -> np.ndarray:
+        inv = np.column_stack([1 / df[f"{prefix}{o}"] for o in OUTCOMES])
+        return inv / inv.sum(axis=1, keepdims=True)
+    return {
+        "p": fair("PS"),            # decision probabilities
+        "p_close": fair("PSC"),     # evaluation only
+        "odds": np.column_stack([df[f"B365{o}"] for o in OUTCOMES]),
+        "result": df["FTR"].map({"H": 0, "D": 1, "A": 2}).to_numpy(),
+        "season": df["Season"].to_numpy(),
+    }
+
+
+def bootstrap_ci(x: np.ndarray, n: int = 10_000, seed: int = 0) -> tuple[float, float]:
+    rng = np.random.default_rng(seed)
+    means = rng.choice(x, size=(n, len(x)), replace=True).mean(axis=1)
+    return float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
+
+
+def value_bets(a: dict) -> dict:
+    """Every positive-EV outcome, scored at flat stakes."""
+    mask = a["p"] * a["odds"] > 1
+    rows, cols = np.nonzero(mask)
+    odds = a["odds"][rows, cols]
+    return {
+        "returns": np.where(a["result"][rows] == cols, odds - 1, -1.0),
+        "clv": a["p_close"][rows, cols] * odds - 1,
+        "ev": a["p"][rows, cols] * odds - 1,
+    }
+
+
+def simulate(a: dict, sizer) -> dict:
+    """Bet match by match; sizer(p, odds) returns (home, draw, away, cash)."""
+    wealth, path, bets = 1.0, [1.0], 0
+    for p, odds, r in zip(a["p"], a["odds"], a["result"]):
+        if np.any(p * odds > 1):
+            b = sizer(p, odds)
+            if b[:3].sum() > 0:
+                bets += 1
+                wealth *= odds[r] * b[r] + b[3]
+        path.append(wealth)
+    path = np.array(path)
+    return {"path": path, "bets": bets, "final": wealth,
+            "growth": np.log(wealth) / (len(path) - 1),
+            "drawdown": 1 - (path / np.maximum.accumulate(path)).min()}
+
+
+def fractional(f: float):
+    def sizer(p, odds):
+        b = kelly(p, odds)
+        return np.r_[f * b[:3], 1 - f * b[:3].sum()]
+    return sizer
+
+
 def tufte(ax) -> None:
-    """Strip non-data ink: no box, light ticks, no grid."""
-    for side in ["top", "right"]:
+    for side in ("top", "right"):
         ax.spines[side].set_visible(False)
-    for side in ["left", "bottom"]:
+    for side in ("left", "bottom"):
         ax.spines[side].set_color(MUTED)
         ax.spines[side].set_linewidth(0.6)
+        ax.spines[side].set_position(("outward", 6))
     ax.tick_params(colors=MUTED, labelcolor=INK, width=0.6, labelsize=9)
-    ax.spines["left"].set_position(("outward", 6))
-    ax.spines["bottom"].set_position(("outward", 6))
 
 
-def plot_paths(test: pd.DataFrame, threshold: float) -> list[dict]:
+def titles(fig, title: str, subtitle: str) -> None:
+    fig.text(0.015, 0.95, title, fontsize=11, color=INK)
+    fig.text(0.015, 0.905, subtitle, fontsize=8.5, color=MUTED)
+    fig.tight_layout(rect=(0, 0, 1, 0.88))
+
+
+def pct(v, _=None, signed=True) -> str:
+    return "0%" if round(v, 1) == 0 else (f"{v:+.0f}%" if signed else f"{v:.0f}%")
+
+
+def plot_paths(runs: dict[str, dict]) -> None:
     fig, ax = plt.subplots(figsize=(8, 4.2), dpi=150)
     tufte(ax)
     ax.axhline(1.0, color=MUTED, lw=0.6, ls=(0, (2, 3)))
-    results = []
-    for (frac, label), color in zip(
-        [(1.0, "Full Kelly"), (0.5, "Half Kelly"), (0.25, "Quarter Kelly")], SERIES
-    ):
-        r = simulate(test, threshold, frac)
-        results.append({"label": label, **r})
+    for (label, r), color in zip(runs.items(), SERIES):
         ax.plot(r["path"], color=color, lw=1.6)
-        ax.annotate(
-            f"{label}  {r['final']:.2f}",
-            xy=(len(r["path"]) - 1, r["path"][-1]), xytext=(6, 0),
-            textcoords="offset points", va="center", fontsize=9, color=INK,
-        )
-    ax.set_xlim(0, len(results[0]["path"]) + 90)
-    ax.set_xlabel("Bet number", color=INK, fontsize=9)
+        ax.annotate(f"{label}  {r['final']:.3f}", xy=(len(r["path"]) - 1, r["path"][-1]),
+                    xytext=(6, 0), textcoords="offset points", va="center",
+                    fontsize=9, color=INK)
+    n = len(next(iter(runs.values()))["path"])
+    ax.set_xlim(0, n * 1.22)
+    ax.xaxis.set_major_locator(plt.MultipleLocator(200))
+    ax.set_xlabel("Match number", color=INK, fontsize=9)
     ax.set_ylabel("Bankroll (start = 1)", color=INK, fontsize=9)
-    fig.text(0.015, 0.95, "Out of sample, the edge disappears: smaller stakes lose less",
-             fontsize=11, color=INK)
-    fig.text(0.015, 0.905, f"Premier League 2022/23 to 2024/25, {results[0]['bets']} bets "
-             f"at a {threshold:.0%} edge threshold", fontsize=8.5, color=MUTED)
-    fig.tight_layout(rect=(0, 0, 1, 0.88))
+    titles(fig, "Risk-constrained Kelly gives up some growth for a much smaller drawdown",
+           "Out of sample, Premier League 2022/23 to 2024/25, bets at Bet365 odds")
     fig.savefig(OUT / "bankroll_out_of_sample.png", facecolor="white")
     plt.close(fig)
-    return results
 
 
-def plot_thresholds(train: pd.DataFrame, test: pd.DataFrame,
-                    thresholds: list[float]) -> pd.DataFrame:
-    rows = []
-    for t in thresholds:
-        rows.append({"threshold": t,
-                     "train": simulate(train, t, 0.25)["roi"],
-                     "test": simulate(test, t, 0.25)["roi"]})
-    table = pd.DataFrame(rows)
+def plot_frontier(frac: list[tuple], rck: list[tuple]) -> None:
     fig, ax = plt.subplots(figsize=(8, 4.2), dpi=150)
     tufte(ax)
-    ax.axhline(0, color=MUTED, lw=0.6)
-    x = table["threshold"] * 100
-    for col, label, color in [("train", "In sample, 2019/20 to 2021/22", SERIES[0]),
-                              ("test", "Out of sample, 2022/23 to 2024/25", SERIES[1])]:
-        y = table[col] * 100
+    for pts, label, color, fmt, dy in [(frac, "Fractional Kelly", SERIES[0], "{:g}× Kelly", 8),
+                                       (rck, "Risk-constrained Kelly", SERIES[1], "α = {:g}", -13)]:
+        x = [d * 100 for _, d, _ in pts]
+        y = [g * 1000 for _, _, g in pts]
         ax.plot(x, y, color=color, lw=1.6, marker="o", ms=5,
                 markeredgecolor="white", markeredgewidth=1.2)
-        ax.annotate(label, xy=(x.iloc[-1], y.iloc[-1]), xytext=(8, 0),
+        for (param, d, g) in pts:
+            ax.annotate(fmt.format(param), xy=(d * 100, g * 1000), xytext=(-4 if dy > 0 else 4, dy),
+                        textcoords="offset points", ha="right" if dy > 0 else "left",
+                        fontsize=8, color=MUTED)
+        ax.annotate(label, xy=(x[-1], y[-1]), xytext=(8, -2),
                     textcoords="offset points", va="center", fontsize=9, color=INK)
-    ax.set_xticks(x)
-    ax.set_xticklabels([f"{v:g}%" for v in x])
-    ax.set_xlim(x.min() - 0.2, x.max() + 2.8)
-    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: "0%" if round(v) == 0 else f"{v:+.0f}%"))
-    ax.set_xlabel("Minimum expected value to place a bet", color=INK, fontsize=9)
-    ax.set_ylabel("Return on stake", color=INK, fontsize=9)
-    fig.text(0.015, 0.95, "The in-sample edge does not survive out of sample",
-             fontsize=11, color=INK)
-    fig.text(0.015, 0.905, "Return on stake by edge threshold, quarter Kelly",
-             fontsize=8.5, color=MUTED)
-    fig.tight_layout(rect=(0, 0, 1, 0.88))
-    fig.savefig(OUT / "roi_by_threshold.png", facecolor="white")
+    ax.set_xlim(left=0, right=max(d for _, d, _ in frac) * 100 * 1.3)
+    ax.set_ylim(bottom=0)
+    ax.xaxis.set_major_locator(plt.MultipleLocator(2))
+    ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: pct(v, signed=False)))
+    ax.set_xlabel("Worst drawdown", color=INK, fontsize=9)
+    ax.set_ylabel("Log growth per 1,000 matches", color=INK, fontsize=9)
+    titles(fig, "Both methods trace the same growth-drawdown trade-off",
+           "Out of sample, 2022/23 to 2024/25; up and to the left is better")
+    fig.savefig(OUT / "growth_vs_drawdown.png", facecolor="white")
     plt.close(fig)
-    return table
+
+
+def plot_edge(stats: pd.DataFrame) -> None:
+    y = np.arange(len(stats))[::-1]
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(8, 3.3), dpi=150, sharey=True,
+                                 gridspec_kw={"wspace": 0.12})
+    panels = [(a1, "clv", None, None, "Closing line value", SERIES[0]),
+              (a2, "roi", "roi_lo", "roi_hi", "Return on stake (95% bootstrap interval)",
+               SERIES[1])]
+    for ax, col, lo, hi, xlabel, color in panels:
+        tufte(ax)
+        ax.axvline(0, color=MUTED, lw=0.6)
+        if lo:
+            ax.hlines(y, stats[lo] * 100, stats[hi] * 100, color=MUTED, lw=1)
+        else:
+            ax.hlines(y, 0, stats[col] * 100, color=color, lw=1.6)
+        ax.plot(stats[col] * 100, y, "o", color=color, ms=6,
+                markeredgecolor="white", markeredgewidth=1.2)
+        ax.spines["left"].set_visible(False)
+        ax.tick_params(axis="y", length=0)
+        ax.xaxis.set_major_formatter(plt.FuncFormatter(pct))
+        ax.set_xlabel(xlabel, color=INK, fontsize=9)
+    a1.set_yticks(y)
+    a1.set_yticklabels(stats["label"])
+    a1.set_xlim(-2, 5)
+    a1.set_ylim(-0.7, 1.7)
+    fig.text(0.015, 0.95, "The edge seen in sample does not hold out of sample",
+             fontsize=11, color=INK)
+    fig.text(0.015, 0.895, "Every positive-value bet at Bet365, flat stakes",
+             fontsize=8.5, color=MUTED)
+    fig.subplots_adjust(left=0.23, right=0.97, top=0.8, bottom=0.2, wspace=0.12)
+    fig.savefig(OUT / "edge_in_vs_out_of_sample.png", facecolor="white")
+    plt.close(fig)
 
 
 def main() -> None:
     OUT.mkdir(exist_ok=True)
-    train = candidate_bets(load(TRAIN))
-    test = candidate_bets(load(TEST))
-    thresholds = [0.0, 0.01, 0.02, 0.03, 0.05]
+    train, test = arrays(load(TRAIN)), arrays(load(TEST))
 
-    print("Train (2019/20-2021/22): choose edge threshold, quarter Kelly")
-    best_t, best_final = None, -np.inf
-    for t in thresholds:
-        r = simulate(train, t, 0.25)
-        print(f"  threshold {t:.2f}: {r['bets']:4d} bets, final {r['final']:.3f}, "
-              f"ROI {r['roi']:+.2%}, max drawdown {r['max_drawdown']:.1%}")
-        if r["final"] > best_final:
-            best_t, best_final = t, r["final"]
+    rows = []
+    for label, a in [("In sample, 2019-22", train), ("Out of sample, 2022-25", test)]:
+        v = value_bets(a)
+        lo, hi = bootstrap_ci(v["returns"])
+        rows.append({"label": label, "bets": len(v["returns"]), "ev": v["ev"].mean(),
+                     "clv": v["clv"].mean(), "beat_close": (v["clv"] > 0).mean(),
+                     "roi": v["returns"].mean(), "roi_lo": lo, "roi_hi": hi})
+    stats = pd.DataFrame(rows)
+    print(stats.round(3).to_string(index=False))
+    plot_edge(stats)
 
-    print(f"\nTest (2022/23-2024/25) at threshold {best_t:.2f}")
-    for r in plot_paths(test, best_t):
-        print(f"  {r['label']:13s}: {r['bets']:4d} bets, final {r['final']:.3f}, "
-              f"ROI {r['roi']:+.2%}, max drawdown {r['max_drawdown']:.1%}")
-    print("\nROI by threshold, quarter Kelly")
-    print(plot_thresholds(train, test, thresholds).to_string(index=False))
+    print("\nOut of sample sizing")
+    frac = []
+    for f in (0.1, 0.25, 0.5, 1.0):
+        r = simulate(test, fractional(f))
+        frac.append((f, r["drawdown"], r["growth"]))
+        print(f"  {f:g} Kelly: {r['bets']} bets, final {r['final']:.3f}, "
+              f"drawdown {r['drawdown']:.1%}")
+    rck = []
+    for alpha in (0.9, 0.8, 0.7, 0.5):
+        r = simulate(test, lambda p, o, a=alpha: risk_kelly(p, o, alpha=a, beta=0.1))
+        rck.append((alpha, r["drawdown"], r["growth"]))
+        print(f"  RCK alpha={alpha}: {r['bets']} bets, final {r['final']:.3f}, "
+              f"drawdown {r['drawdown']:.1%}")
+    r = simulate(test, lambda p, o: robust_kelly(p, o, eps=0.02))
+    print(f"  Robust Kelly eps=0.02: {r['bets']} bets")
+    plot_frontier(frac, rck)
+
+    plot_paths({
+        "Full Kelly": simulate(test, fractional(1.0)),
+        "Half Kelly": simulate(test, fractional(0.5)),
+        "Risk-constrained": simulate(test, lambda p, o: risk_kelly(p, o, 0.7, 0.1)),
+    })
 
 
 if __name__ == "__main__":
