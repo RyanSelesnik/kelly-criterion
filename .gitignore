@@ -14,3 +14,4 @@ wheels/
 .claude/
 .ruff_cache/
 outputs/model_predictions.csv
+outputs/dc_sot_predictions.csv
