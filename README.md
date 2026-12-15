@@ -41,7 +41,7 @@ A matchday has outcomes $i = 1, \dots, n$ with probabilities $\pi_i$. A bet vect
 
 **Max Sharpe** maximises the expected return per unit of standard deviation, $\mu^\top b \,/\, \sqrt{b^\top \Sigma b}$.
 
-All of them are solved with CVXPY in [`kelly_boyd.py`](kelly_boyd.py) and [`benchmark.py`](benchmark.py).
+All of them are solved with CVXPY in [`kelly/sizing.py`](kelly/sizing.py).
 
 ## Data and method
 
@@ -67,7 +67,7 @@ Risk-constrained Kelly holds drawdown down exactly as designed, but on this data
 
 ### Benchmark of six strategies
 
-[`benchmark.py`](benchmark.py) follows the protocol of [Uhrín, Šourek, Hubáček and Železný (2021)](https://arxiv.org/abs/2107.08827). Each matchday is one portfolio over every combination of its results. Each strategy's setting is tuned in sample, then run 1,000 times out of sample with a random 10% of matchdays dropped.
+[`kelly/benchmark.py`](kelly/benchmark.py) follows the protocol of [Uhrín, Šourek, Hubáček and Železný (2021)](https://arxiv.org/abs/2107.08827). Each matchday is one portfolio over every combination of its results. Each strategy's setting is tuned in sample, then run 1,000 times out of sample with a random 10% of matchdays dropped.
 
 ![Benchmark of six betting strategies](outputs/benchmark_strategies.png)
 
@@ -86,23 +86,24 @@ The resampling reuses the same 100 matchdays. It shows how sizing shapes the out
 
 An earlier version bet at the best price across all bookmakers. Those prices often add up to an arbitrage (in 27 to 47% of matches), so the optimiser bet every outcome and reported a profit that no one could collect at size. Betting at one real bookmaker removed it.
 
-**Limits:** three test seasons is a small sample, Bet365 restricts winning accounts, and `backtest.py` settles same-day matches one after another (`benchmark.py` sizes them jointly).
+**Limits:** three test seasons is a small sample, Bet365 restricts winning accounts, and the backtest settles same-day matches one after another (the benchmark sizes them jointly).
 
 ## Run
 
 ```bash
 uv sync
-uv run python backtest.py   # edge analysis and sizing, about a minute
-uv run python benchmark.py  # six-strategy benchmark, a few minutes
-uv run python main.py       # the original simulation with Bernoulli bets
+uv run python -m kelly.backtest    # edge analysis and sizing, about a minute
+uv run python -m kelly.benchmark   # six-strategy benchmark, a few minutes
 ```
 
-| File | Contents |
+| Path | Contents |
 |---|---|
-| `kelly_boyd.py` | Kelly, risk-constrained Kelly, and robust Kelly for one match |
-| `backtest.py` | Edge analysis, sizing comparison, and three of the plots |
-| `benchmark.py` | Matchday portfolios and the six-strategy benchmark |
-| `main.py`, `kelly.md` | The first simulation and notes |
+| `kelly/data.py` | Loading odds, margin-free probabilities, payoff matrices, matchday portfolios |
+| `kelly/sizing.py` | Kelly, risk-constrained, robust, max Sharpe, and fractional sizing |
+| `kelly/evaluate.py` | Closing line value, bootstrap intervals, bankroll simulation, resampling |
+| `kelly/plots.py` | The figures |
+| `kelly/backtest.py`, `kelly/benchmark.py` | The two experiments |
+| `notebooks/` | The first Bernoulli simulation and notes |
 | `data/raw/` | Odds data © football-data.co.uk |
 
 ## References

@@ -1,35 +1,10 @@
-"""Backtest Kelly bet sizing on real Premier League odds (football-data.co.uk).
-
-Strategy
-- Fair probabilities: Pinnacle's pre-match odds with the margin removed.
-- Bet at Bet365's pre-match odds (same snapshot) on any outcome whose expected
-  value is positive. One bookmaker, so every price could really be taken.
-- Size the bets on home, draw, and away jointly (plus cash) with:
-  fractional Kelly, risk-constrained Kelly (Busseti, Ryu, Boyd 2016), and
-  distributionally robust Kelly (Sun and Boyd). See kelly_boyd.py.
-
-Evaluation
-- In sample 2019/20 to 2021/22, out of sample 2022/23 to 2024/25. Nothing is
-  tuned on the out-of-sample seasons.
-- Pinnacle's closing odds are used only to score bets (closing line value).
-"""
-
-import warnings
-from pathlib import Path
+"""Tufte-style figures: serif type, range frames, direct labels, no legends."""
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from kelly_boyd import kelly, risk_kelly, robust_kelly
-
-warnings.filterwarnings("ignore", message=".*DPP.*")
-
-RAW = Path(__file__).parent / "data" / "raw"
-OUT = Path(__file__).parent / "outputs"
-TRAIN = ["1920", "2021", "2122"]
-TEST = ["2223", "2324", "2425"]
-OUTCOMES = ["H", "D", "A"]
+from kelly.data import OUT
 
 INK, MUTED = "#333333", "#8a8a8a"
 plt.rcParams.update({
@@ -129,7 +104,7 @@ def pct(v, _=None, signed=True) -> str:
     return "0%" if round(v, 1) == 0 else (f"{v:+.0f}%" if signed else f"{v:.0f}%")
 
 
-def plot_paths(runs: dict[str, dict], seasons: np.ndarray) -> None:
+def plot_paths(runs: dict[str, dict]) -> None:
     fig, ax = plt.subplots(figsize=(8, 4.2), dpi=150)
     tufte(ax)
     ax.axhline(1.0, color=MUTED, lw=0.6, ls=(0, (2, 3)))
@@ -213,43 +188,33 @@ def plot_edge(stats: pd.DataFrame) -> None:
     plt.close(fig)
 
 
-def main() -> None:
-    OUT.mkdir(exist_ok=True)
-    train, test = arrays(load(TRAIN)), arrays(load(TEST))
-
-    rows = []
-    for label, a in [("In sample, 2019-22", train), ("Out of sample, 2022-25", test)]:
-        v = value_bets(a)
-        lo, hi = bootstrap_ci(v["returns"])
-        rows.append({"label": label, "bets": len(v["returns"]), "ev": v["ev"].mean(),
-                     "clv": v["clv"].mean(), "beat_close": (v["clv"] > 0).mean(),
-                     "roi": v["returns"].mean(), "roi_lo": lo, "roi_hi": hi})
-    stats = pd.DataFrame(rows)
-    print(stats.round(3).to_string(index=False))
-    plot_edge(stats)
-
-    print("\nOut of sample sizing")
-    frac = []
-    for f in (0.1, 0.25, 0.5, 1.0):
-        r = simulate(test, fractional(f))
-        frac.append((f, r["drawdown"], r["growth"]))
-        print(f"  {f:g} Kelly: {r['bets']} bets, final {r['final']:.3f}, "
-              f"drawdown {r['drawdown']:.1%}")
-    rck = []
-    for alpha in (0.9, 0.8, 0.7, 0.5):
-        r = simulate(test, lambda p, o, a=alpha: risk_kelly(p, o, alpha=a, beta=0.1))
-        rck.append((alpha, r["drawdown"], r["growth"]))
-        print(f"  RCK alpha={alpha}: {r['bets']} bets, final {r['final']:.3f}, "
-              f"drawdown {r['drawdown']:.1%}")
-    r = simulate(test, lambda p, o: robust_kelly(p, o, eps=0.02))
-    print(f"  Robust Kelly eps=0.02: {r['bets']} bets")
-    plot_frontier(frac, rck)
-
-    plot_paths(seasons=test["season"], runs={
-        "Full Kelly": simulate(test, fractional(1.0)),
-        "Risk-constrained": simulate(test, lambda p, o: risk_kelly(p, o, 0.7, 0.1)),
-    })
-
-
-if __name__ == "__main__":
-    main()
+def plot_benchmark(table: pd.DataFrame) -> None:
+    t = table.sort_values("median").reset_index(drop=True)
+    fig, ax = plt.subplots(figsize=(8, 3.8), dpi=150)
+    tufte(ax)
+    ax.axvline(1.0, color=MUTED, lw=0.6, ls=(0, (2, 3)))
+    for i, r in t.iterrows():
+        if r["ruin"] > 0.5:
+            ax.annotate("bankrupt in every run", xy=(0.76, i), va="center",
+                        fontsize=9, color=INK, style="italic")
+            continue
+        ax.hlines(i, r["q05"], r["q95"], color=MUTED, lw=1)
+        ax.plot(r["median"], i, "o", color=SERIES[0], ms=6,
+                markeredgecolor="white", markeredgewidth=1.2)
+    ax.set_yticks(np.arange(len(t)))
+    ax.set_yticklabels(t["strategy"])
+    ax.spines["left"].set_visible(False)
+    ax.tick_params(axis="y", length=0)
+    ax.set_xlim(0.75, 1.2)
+    ax.xaxis.set_major_locator(plt.MultipleLocator(0.1))
+    alive = t[t["ruin"] < 0.5]
+    range_frame(ax, [alive["q05"].min(), alive["q95"].max()], [0, len(t) - 1])
+    ax.set_xlabel("Final bankroll (dot: median, line: 5th to 95th percentile)",
+                  color=INK, fontsize=9)
+    fig.text(0.015, 0.95, "Kelly variants survive, max Sharpe goes bankrupt",
+             fontsize=11, color=INK)
+    fig.text(0.015, 0.905, "Out of sample, 2022/23 to 2024/25, matchday portfolios at "
+             "Bet365 odds, settings tuned in sample", fontsize=8.5, color=MUTED)
+    fig.tight_layout(rect=(0, 0, 1, 0.88))
+    fig.savefig(OUT / "benchmark_strategies.png", facecolor="white")
+    plt.close(fig)
