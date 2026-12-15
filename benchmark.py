@@ -135,14 +135,14 @@ def plot(table: pd.DataFrame) -> None:
         ax.plot(r["median"], i, "o", color=SERIES[0], ms=6,
                 markeredgecolor="white", markeredgewidth=1.2)
     ax.set_yticks(y)
-    ax.set_yticklabels([f"{s}  ({c})" if c != "-" else s
-                        for s, c in zip(t["strategy"], t["setting"])])
+    ax.set_yticklabels(t["strategy"])
     ax.spines["left"].set_visible(False)
     ax.tick_params(axis="y", length=0)
     ax.set_xlim(0.75, 1.2)
+    ax.xaxis.set_major_locator(plt.MultipleLocator(0.1))
     alive = t[t["ruin"] < 0.5]
     range_frame(ax, [alive["q05"].min(), alive["q95"].max()], [0, len(t) - 1])
-    ax.set_xlabel("Final bankroll: median and 5th to 95th percentile of 1,000 runs",
+    ax.set_xlabel("Final bankroll (dot: median, line: 5th to 95th percentile)",
                   color=INK, fontsize=9)
     fig.text(0.015, 0.95, "Kelly variants survive, max Sharpe goes bankrupt",
              fontsize=11, color=INK)

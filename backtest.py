@@ -133,33 +133,16 @@ def plot_paths(runs: dict[str, dict], seasons: np.ndarray) -> None:
     fig, ax = plt.subplots(figsize=(8, 4.2), dpi=150)
     tufte(ax)
     ax.axhline(1.0, color=MUTED, lw=0.6, ls=(0, (2, 3)))
-    # season dividers, labelled along the top
-    starts = np.r_[0, np.flatnonzero(seasons[1:] != seasons[:-1]) + 1]
     top = max(r["path"].max() for r in runs.values())
-    for k, i in enumerate(starts):
-        if i > 0:
-            ax.axvline(i, color=MUTED, lw=0.4, alpha=0.6)
-        s = seasons[i]
-        ax.text(i + 12, top * 1.005, f"20{s[:2]}/{s[2:]}", fontsize=8, color=MUTED,
-                va="bottom")
-    # mark full Kelly's worst drawdown
-    full = next(iter(runs.values()))["path"]
-    peak_run = np.maximum.accumulate(full)
-    trough = int(np.argmin(full / peak_run))
-    peak = peak_run[trough]
-    ax.vlines(trough + 8, full[trough], peak, color=INK, lw=0.6)
-    ax.hlines([full[trough], peak], trough + 4, trough + 12, color=INK, lw=0.6)
-    ax.text(trough + 18, (peak + full[trough]) / 2,
-            f"worst drawdown\n{1 - full[trough] / peak:.0%}", fontsize=8, color=INK,
-            va="center")
     for (label, r), color in zip(runs.items(), SERIES):
-        ax.plot(r["path"], color=color, lw=1.6)
+        ax.plot(r["path"], color=color, lw=1.3)
         ax.annotate(f"{label}  {r['final']:.3f}", xy=(len(r["path"]) - 1, r["path"][-1]),
                     xytext=(6, 0), textcoords="offset points", va="center",
                     fontsize=9, color=INK)
     n = len(next(iter(runs.values()))["path"])
     ax.set_xlim(0, n * 1.22)
-    ax.xaxis.set_major_locator(plt.MultipleLocator(200))
+    ax.xaxis.set_major_locator(plt.MultipleLocator(500))
+    ax.yaxis.set_major_locator(plt.MultipleLocator(0.1))
     lows = min(r["path"].min() for r in runs.values())
     range_frame(ax, [0, n - 1], [lows, top])
     ax.set_xlabel("Match number", color=INK, fontsize=9)
@@ -177,12 +160,8 @@ def plot_frontier(frac: list[tuple], rck: list[tuple]) -> None:
                                        (rck, "Risk-constrained Kelly", SERIES[1], "α = {:g}", -13)]:
         x = [d * 100 for _, d, _ in pts]
         y = [g * 1000 for _, _, g in pts]
-        ax.plot(x, y, color=color, lw=1.6, marker="o", ms=5,
+        ax.plot(x, y, color=color, lw=1.3, marker="o", ms=4,
                 markeredgecolor="white", markeredgewidth=1.2)
-        for (param, d, g) in pts:
-            ax.annotate(fmt.format(param), xy=(d * 100, g * 1000), xytext=(-4 if dy > 0 else 4, dy),
-                        textcoords="offset points", ha="right" if dy > 0 else "left",
-                        fontsize=8, color=MUTED)
         ax.annotate(label, xy=(x[-1], y[-1]), xytext=(8, -2),
                     textcoords="offset points", va="center", fontsize=9, color=INK)
     ax.set_xlim(left=0, right=max(d for _, d, _ in frac) * 100 * 1.3)
@@ -190,12 +169,13 @@ def plot_frontier(frac: list[tuple], rck: list[tuple]) -> None:
     ally = [g * 1000 for _, _, g in frac + rck]
     range_frame(ax, allx, [0, max(ally)])
     ax.set_ylim(bottom=0)
-    ax.xaxis.set_major_locator(plt.MultipleLocator(2))
+    ax.xaxis.set_major_locator(plt.MultipleLocator(5))
+    ax.yaxis.set_major_locator(plt.MultipleLocator(0.03))
     ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: pct(v, signed=False)))
     ax.set_xlabel("Worst drawdown", color=INK, fontsize=9)
     ax.set_ylabel("Log growth per 1,000 matches", color=INK, fontsize=9)
     titles(fig, "Both methods trace the same growth-drawdown trade-off",
-           "Out of sample, 2022/23 to 2024/25; up and to the left is better")
+           "Out of sample, 2022/23 to 2024/25, up and to the left is better")
     fig.savefig(OUT / "growth_vs_drawdown.png", facecolor="white")
     plt.close(fig)
 
@@ -267,7 +247,6 @@ def main() -> None:
 
     plot_paths(seasons=test["season"], runs={
         "Full Kelly": simulate(test, fractional(1.0)),
-        "Half Kelly": simulate(test, fractional(0.5)),
         "Risk-constrained": simulate(test, lambda p, o: risk_kelly(p, o, 0.7, 0.1)),
     })
 
