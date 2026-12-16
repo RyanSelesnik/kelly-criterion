@@ -25,7 +25,7 @@ import pandas as pd
 from scipy.optimize import minimize
 from scipy.stats import norm
 
-from kelly.data import LEAGUES, OUT, TEST, TRAIN, devig_2way, load, matches
+from kelly.data import LEAGUES, OUT, OUTCOMES, TEST, TRAIN, devig_2way, devig_power, load, matches
 from kelly.evaluate import (
     clustered_bootstrap_ci, fit_winners_curse, resample, shrink_winners_curse,
     summarise,
@@ -492,6 +492,60 @@ def main() -> None:
 
     pd.DataFrame(sizing_rows).to_csv(OUT / "multimarket_sizing.csv", index=False)
     plot_multimarket(flat_df.iloc[:4], runs_for_plot, season_breaks=season_breaks)
+
+    # 5. Zero-parameter 3-line benchmark: fixed 60/40 Pinnacle/Avg Power blend + closed-form fractional Kelly
+    d_te = df[test].reset_index(drop=True)
+    ps1_t = devig_power(np.column_stack([d_te[f"PS{o}"] for o in OUTCOMES]))
+    avg1_t = devig_power(np.column_stack([d_te[f"Avg{o}"] for o in OUTCOMES]))
+    p1_60 = 0.6 * ps1_t + 0.4 * avg1_t
+    pah_60 = 0.6 * devig_2way(d_te["PAHH"], d_te["PAHA"]) + 0.4 * devig_2way(d_te["AvgAHH"], d_te["AvgAHA"])
+    pou_60 = 0.6 * devig_2way(d_te["P>2.5"], d_te["P<2.5"]) + 0.4 * devig_2way(d_te["Avg>2.5"], d_te["Avg<2.5"])
+
+    print("\n=== ZERO-PARAMETER 3-LINE BENCHMARK (60/40 POWER BLEND + CLOSED-FORM KELLY, TEST) ===")
+    for f in (0.125, 0.25):
+        w, path_s, bets_s, rets_s, dts_s = 1.0, [1.0], 0, [], []
+        for dt in pd.unique(dates_te):
+            idx = np.flatnonzero(dates_te == dt)
+            st_d, rt_d = [], []
+            for i in idx:
+                best = None
+                ev1 = p1_60[i] * o1_te[i] - 1.0
+                if ev1.max() > 0.0:
+                    c = int(np.argmax(ev1))
+                    best = (ev1[c], f * ev1[c] / (o1_te[i, c] - 1.0),
+                            float(o1_te[i, c] - 1.0 if r1_te[i] == c else -1.0))
+                if ok_ah_te[i] and np.isfinite(pah_60[i]):
+                    pa2 = np.array([pah_60[i], 1.0 - pah_60[i]])
+                    eva = pa2 * oah_te[i] - 1.0
+                    if eva.max() > 0.0 and (best is None or eva.max() > best[0]):
+                        c = int(np.argmax(eva))
+                        r_ah = float(ah_return(np.array([gd_te[i]]), np.array([lah_te[i]]),
+                                               np.array([oah_te[i, c]]), np.array([c]))[0])
+                        best = (eva[c], f * eva[c] / (oah_te[i, c] - 1.0), r_ah)
+                if best is not None:
+                    st_d.append(best[1]); rt_d.append(best[2])
+                    rets_s.append(best[2]); dts_s.append(dt)
+                if ok_ou_te[i] and np.isfinite(pou_60[i]):
+                    po2 = np.array([pou_60[i], 1.0 - pou_60[i]])
+                    evo = po2 * oou_te[i] - 1.0
+                    if evo.max() > 0.0:
+                        c = int(np.argmax(evo))
+                        r_ou = float(oou_te[i, c] - 1.0 if you_te[i] == c else -1.0)
+                        st_d.append(f * evo[c] / (oou_te[i, c] - 1.0)); rt_d.append(r_ou)
+                        rets_s.append(r_ou); dts_s.append(dt)
+            if st_d:
+                st_arr = np.array(st_d)
+                if st_arr.sum() > 0.5:
+                    st_arr *= 0.5 / st_arr.sum()
+                w *= float(1.0 + np.dot(st_arr, rt_d))
+                bets_s += len(st_arr)
+            path_s.append(w)
+        p_arr = np.array(path_s)
+        dd_s = 1.0 - (p_arr / np.maximum.accumulate(p_arr)).min()
+        if f == 0.125:
+            rlo, rhi = clustered_bootstrap_ci(np.array(rets_s), np.array(dts_s), n=4000)
+            print(f"  Flat stakes: {len(rets_s)} bets, ROI={np.mean(rets_s):+.2%} [{rlo:+.1%}, {rhi:+.1%}]")
+        print(f"  Closed-form {f:g}x Kelly (0 params): {bets_s} bets, final {w:.3f}, maxDD {dd_s:.1%}")
 
 
 if __name__ == "__main__":
