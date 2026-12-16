@@ -491,7 +491,6 @@ def main() -> None:
             season_breaks.append((idx_d, f"20{s_code[:2]}/{s_code[2:]}"))
 
     pd.DataFrame(sizing_rows).to_csv(OUT / "multimarket_sizing.csv", index=False)
-    plot_multimarket(flat_df.iloc[:4], runs_for_plot, season_breaks=season_breaks)
 
     # 5. Zero-parameter 3-line benchmark: fixed 60/40 Pinnacle/Avg Power blend + closed-form fractional Kelly
     d_te = df[test].reset_index(drop=True)
@@ -502,6 +501,7 @@ def main() -> None:
     pou_60 = 0.6 * devig_2way(d_te["P>2.5"], d_te["P<2.5"]) + 0.4 * devig_2way(d_te["Avg>2.5"], d_te["Avg<2.5"])
 
     print("\n=== ZERO-PARAMETER 3-LINE BENCHMARK (60/40 POWER BLEND + CLOSED-FORM KELLY, TEST) ===")
+    simple_runs = {}
     for f in (0.125, 0.25):
         w, path_s, bets_s, rets_s, dts_s = 1.0, [1.0], 0, [], []
         for dt in pd.unique(dates_te):
@@ -542,10 +542,19 @@ def main() -> None:
             path_s.append(w)
         p_arr = np.array(path_s)
         dd_s = 1.0 - (p_arr / np.maximum.accumulate(p_arr)).min()
+        simple_runs[f] = {"path": p_arr, "final": float(w), "drawdown": float(dd_s), "bets": bets_s}
         if f == 0.125:
             rlo, rhi = clustered_bootstrap_ci(np.array(rets_s), np.array(dts_s), n=4000)
             print(f"  Flat stakes: {len(rets_s)} bets, ROI={np.mean(rets_s):+.2%} [{rlo:+.1%}, {rhi:+.1%}]")
         print(f"  Closed-form {f:g}x Kelly (0 params): {bets_s} bets, final {w:.3f}, maxDD {dd_s:.1%}")
+
+    # Plot hero figure comparing Baseline 1X2 vs Fitted 3-Market Risk vs Zero-Param 60/40 Winner (all ~3-8% DD)
+    hero_runs = {
+        "60/40 3-market (0.125× Kelly)": simple_runs[0.125],
+        "Fitted 3-market (risk α=0.7)": runs_for_plot["Multi-market (risk α=0.7)"],
+        "Baseline 1X2 only (0.25× Kelly)": runs_for_plot["1X2 only (0.25× Kelly)"],
+    }
+    plot_multimarket(flat_df.iloc[:4], hero_runs, season_breaks=season_breaks)
 
 
 if __name__ == "__main__":

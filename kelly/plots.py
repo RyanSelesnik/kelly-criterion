@@ -415,7 +415,7 @@ def plot_multimarket(flat_df: pd.DataFrame, runs: dict[str, dict],
                     xytext=(6, 0), textcoords="offset points", va="center",
                     fontsize=8.2, color=INK)
     n = max(len(r["path"]) for r in runs.values())
-    a2.set_xlim(0, n * 1.56)
+    a2.set_xlim(0, n * 1.68)
     a2.set_ylim(ylo - span * 0.06, yhi + span * 0.14)
     xticks = [t for t in plt.MaxNLocator(4).tick_values(0, n - 1) if 0 <= t <= n - 1]
     a2.set_xticks(xticks)
@@ -426,10 +426,10 @@ def plot_multimarket(flat_df: pd.DataFrame, runs: dict[str, dict],
     a2.set_xlabel("Matchday", color=INK, fontsize=8.8)
     a2.set_ylabel("Bankroll (start = 1)", color=INK, fontsize=8.8)
 
-    fig.text(0.015, 0.95, "Adding Asian Handicap and Totals improves growth at equal leverage",
+    fig.text(0.015, 0.95, "Simple 60/40 three-market Kelly beats fitted models and single-market baselines",
              fontsize=11, color=INK)
-    fig.text(0.015, 0.895, "Out of sample, 22 leagues (2022–25), Bet365 odds, shrunk simultaneous matchday portfolios",
+    fig.text(0.015, 0.895, "Out of sample, 22 leagues (2022–25), Bet365 odds, simultaneous matchday portfolios (3%–8% max drawdown)",
              fontsize=8.5, color=MUTED)
-    fig.subplots_adjust(left=0.17, right=0.97, top=0.79, bottom=0.18, wspace=0.28)
+    fig.subplots_adjust(left=0.17, right=0.985, top=0.79, bottom=0.18, wspace=0.25)
     fig.savefig(OUT / "multimarket_portfolio.png", facecolor="white")
     plt.close(fig)
